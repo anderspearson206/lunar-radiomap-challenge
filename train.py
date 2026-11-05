@@ -41,6 +41,15 @@ Validation
 shipped as its own directory. Every entrant validates on the same maps, so
 numbers reported against it are comparable across entries. Do not re-split.
 
+Final model
+-----------
+The final submission must be trained on Train + Val. ``--train-on-val`` does that.
+Nothing is held out in that mode, so there is no validation and no best checkpoint:
+fix ``--epochs`` from a normal run first, then submit ``<run>_last.pt``. Scores on
+``val`` from that model are not meaningful, because it has trained on those maps.
+Run both stages with the flag, because a first U-Net that has seen only ``train``
+would leave the two stages trained on different data.
+
 Examples
 --------
     # stage 1
@@ -53,6 +62,10 @@ Examples
 
     # resume an interrupted run (same --out, same --run-name)
     python train.py ... --resume auto
+
+    # final model on Train + Val, both stages, writes *_trainval_*_last.pt
+    python train.py --data-root LunarRM --band 58 --epochs 450 --train-on-val
+    python train.py --data-root LunarRM --band 58 --phase secondU --epochs 150 --train-on-val
 
     # seconds-long smoke test of the whole path, no GPU
     python train.py --band 58 --epochs 1 --batch-size 2 --limit-batches 3 \
@@ -71,7 +84,7 @@ import warnings
 import numpy as np
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader
+from torch.utils.data import ConcatDataset, DataLoader
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -104,8 +117,9 @@ def resolve_init_from(args):
     """
     if args.init_from != "auto":
         return args.init_from
+    trainval = "_trainval" if args.train_on_val else ""
     stem = (args.run_name.replace("secondU", "firstU") if "secondU" in args.run_name
-            else f"radiownet_{args.band}_{args.loss}_firstU")
+            else f"radiownet_{args.band}_{args.loss}{trainval}_firstU")
     for suffix in ("_best.pt", "_last.pt"):
         cand = os.path.join(args.out, stem + suffix)
         if os.path.exists(cand):
@@ -120,12 +134,21 @@ def make_loaders(ld, args):
     common = dict(root=args.data_root, band=args.band, return_mask=True)
     train_ds = ld.LunarRadioMapDataset(split="train", augment=not args.no_augment,
                                        **common)
-    val_ds = ld.LunarRadioMapDataset(split="val", augment=False, **common)
-    print(f"samples: {len(train_ds)} train / {len(val_ds)} val")
-
     dl = dict(batch_size=args.batch_size, num_workers=args.num_workers,
               pin_memory=True, persistent_workers=args.num_workers > 0,
               drop_last=False)
+
+    if args.train_on_val:
+        # Normalization comes from metadata.json, so both splits share one scale.
+        val_ds = ld.LunarRadioMapDataset(split="val", augment=not args.no_augment,
+                                         **common)
+        fit_ds = ConcatDataset([train_ds, val_ds])
+        print(f"samples: {len(train_ds)} train + {len(val_ds)} val = {len(fit_ds)}; "
+              f"nothing held out")
+        return DataLoader(fit_ds, shuffle=True, **dl), None, train_ds
+
+    val_ds = ld.LunarRadioMapDataset(split="val", augment=False, **common)
+    print(f"samples: {len(train_ds)} train / {len(val_ds)} val")
     return (DataLoader(train_ds, shuffle=True, **dl),
             DataLoader(val_ds, shuffle=False, **dl), train_ds)
 
@@ -269,6 +292,10 @@ def main(args):
         if prev.get("band", args.band) != args.band:
             raise SystemExit(f"--init-from {path} was trained on band "
                              f"{prev.get('band')}, this run is band {args.band}")
+        if prev.get("train_on_val", False) != args.train_on_val:
+            print(f"warning: --init-from {path} was trained with train_on_val="
+                  f"{prev.get('train_on_val', False)}, this run has train_on_val="
+                  f"{args.train_on_val}, so the two stages saw different data.")
         model.load_state_dict(ck["model"])
         print(f"initialized weights from {path} (phase {prev.get('phase', '?')}, "
               f"epoch {ck.get('epoch')}, best {ck.get('best', float('nan')):.4f} dB); "
@@ -278,7 +305,7 @@ def main(args):
               "U-Net is untrained, so its output is noise. Pass --init-from "
               "<firstU checkpoint>.")
 
-    n_val = len(val_loader.dataset)
+    n_val = len(val_loader.dataset) if val_loader is not None else 0
     k = min(args.panels, n_val)
     panel_idx = ([int(round(i * (n_val - 1) / max(k - 1, 1))) for i in range(k)]
                  if k > 0 else [])
@@ -316,16 +343,19 @@ def main(args):
         epoch_lr = sched.get_last_lr()[0]
         sched.step()
 
-        metrics = validate(model, val_loader, device, scale, args.amp, out_idx,
-                           limit=args.limit_batches)
+        metrics = {}
+        if val_loader is not None:
+            metrics = validate(model, val_loader, device, scale, args.amp, out_idx,
+                               limit=args.limit_batches)
         train_loss = running / max(seen, 1)
         dt = time.time() - t0
-        # the ranking metric leads, all-pixel RMSE trails as a diagnostic
-        msg = (f"epoch {epoch}: train_loss {train_loss:.6f}  "
-               f"rmse {metrics['val/rmse_db_masked']:.3f} dB (valid px)  "
-               f"psnr {metrics['val/psnr_db']:.2f}  "
-               f"ssim {metrics['val/ssim']:.4f}  "
-               f"[all-px {metrics['val/rmse_db']:.3f} dB]")
+        msg = f"epoch {epoch}: train_loss {train_loss:.6f}"
+        if metrics:
+            # the ranking metric leads, all-pixel RMSE trails as a diagnostic
+            msg += (f"  rmse {metrics['val/rmse_db_masked']:.3f} dB (valid px)  "
+                    f"psnr {metrics['val/psnr_db']:.2f}  "
+                    f"ssim {metrics['val/ssim']:.4f}  "
+                    f"[all-px {metrics['val/rmse_db']:.3f} dB]")
         print(msg + f"  ({dt:.0f}s)", flush=True)
 
         row = {"epoch": epoch, "train_loss": train_loss, "lr": epoch_lr,
@@ -352,14 +382,13 @@ def main(args):
         # Always select on the ranking metric, even for a --loss plain ablation.
         # Selecting a plain run on all-pixel RMSE would pick the checkpoint that
         # best reproduces the 5.8 GHz fill, which is not what it is scored on.
-        sel = metrics["val/rmse_db_masked"]
         state = {"model": model.state_dict(), "opt": opt.state_dict(),
                  "sched": sched.state_dict(), "lr_sched": args.lr_sched,
                  "epoch": epoch, "best": best, "args": vars(args),
                  "metrics": metrics}
         torch.save(state, ckpt_last)
-        if sel < best:
-            best = sel
+        if metrics and metrics["val/rmse_db_masked"] < best:
+            best = metrics["val/rmse_db_masked"]
             state["best"] = best
             torch.save(state, ckpt_best)
             print(f"  new best {best:.4f} dB -> {ckpt_best}")
@@ -367,9 +396,14 @@ def main(args):
     with open(os.path.join(args.out, f"{args.run_name}_summary.json"), "w") as f:
         json.dump({"run": args.run_name, "band": args.band, "loss": args.loss,
                    "phase": args.phase, "init_from": args.init_from,
-                   "selection_metric": "val/rmse_db_masked",
-                   "best": best, "epochs": args.epochs}, f, indent=2)
-    print(f"done. best {best:.4f} dB (valid pixels only)")
+                   "train_on_val": args.train_on_val,
+                   "selection_metric": None if args.train_on_val else "val/rmse_db_masked",
+                   "best": None if args.train_on_val else best,
+                   "epochs": args.epochs}, f, indent=2)
+    if args.train_on_val:
+        print(f"done. trained on Train + Val, final model: {ckpt_last}")
+    else:
+        print(f"done. best {best:.4f} dB (valid pixels only)")
 
 
 def build_parser():
@@ -402,6 +436,10 @@ def build_parser():
     p.add_argument("--amp", action="store_true", default=True)
     p.add_argument("--no-amp", dest="amp", action="store_false")
     p.add_argument("--no-augment", action="store_true")
+    p.add_argument("--train-on-val", action="store_true",
+                   help="train on Train + Val, as the final submission requires. "
+                        "Skips validation and writes only <run>_last.pt; choose "
+                        "--epochs from a normal run first.")
     p.add_argument("--out", default="runs")
     p.add_argument("--run-name", default=None)
     p.add_argument("--resume", default=None, help="'auto' or a checkpoint path")
@@ -426,7 +464,8 @@ def build_parser():
 if __name__ == "__main__":
     a = build_parser().parse_args()
     if a.run_name is None:
-        a.run_name = f"radiownet_{a.band}_{a.loss}_{a.phase}"
+        trainval = "_trainval" if a.train_on_val else ""
+        a.run_name = f"radiownet_{a.band}_{a.loss}{trainval}_{a.phase}"
     # The second stage is useless on top of a random first U-Net, so it seeds
     # itself from the firstU run by default; "none" is the explicit opt-out.
     if a.init_from is None and a.phase == "secondU":

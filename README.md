@@ -58,7 +58,7 @@ python evaluate.py --ckpt runs/<run>_best.pt --data-root <data> --split val
 | file                            | what it is                                                                |
 | ------------------------------- | ------------------------------------------------------------------------- |
 | `lunar_dataset.py`              | reference PyTorch dataloader                                              |
-| `train.py`                      | trains the RadioUNet baseline, both stages                                |
+| `train.py`                      | trains the RadioUNet baseline, both stages; `--train-on-val` for the final model |
 | `evaluate.py`                   | scores a checkpoint on `val`, in dB, masked and unmasked                  |
 | `score_submission.py`           | validates a submission directory; `--validate-only` needs no ground truth |
 | `metrics.py`                    | RMSE / NMSE / PSNR / SSIM, with masked variants                           |
@@ -141,10 +141,37 @@ pl415_00047_00_3,88.19
 > ships with the data, anyone can submit the true values and score 0.00. Use it
 > to prove your pipeline works.
 
-**Final Submission in December.** Not a CSV. One `.npy` per test sample per
-band (`pl415_<sample_id>.npy`, `pl58_<sample_id>.npy`), each 256×256 in dB, plus
-your trained model and inference code. Inference must stay under **500 ms** per
-map. Check your directory before sending:
+**Final Submission.** Not through Kaggle. The organizers run the final evaluation
+themselves. The test inputs are released on **December 16**, with ground truth
+withheld, and submissions are due on **December 20**.
+
+Train your final model on **Train + Val**, all of the currently released data,
+then use it to predict the test set. Validation scores should come from a model
+trained on the training split alone, before this final retraining. With the
+baseline, fix the number of epochs from a normal run, then repeat both stages with
+`--train-on-val`:
+
+```bash
+python train.py --data-root <data> --band 58 --phase firstU  --epochs <n> --train-on-val
+python train.py --data-root <data> --band 58 --phase secondU --epochs <n> --train-on-val
+```
+
+Nothing is held out in this mode, so it skips validation and writes only
+`<run>_last.pt`, which is your final model.
+
+Email the following to **lunarradiomapchallenge@gmail.com**. Large files may be
+shared through a download link in your email.
+
+- **Trained model weights**, trained on Train + Val.
+- **Inference script** that runs the model on the test set. It should include a
+  run-time evaluation, because inference must stay under **500 ms** per map.
+- **Training script.**
+- **Predicted radio maps for the test set.** One `.npy` per test sample per band
+  (`pl415_<sample_id>.npy`, `pl58_<sample_id>.npy`), each 256×256 pathloss in dB,
+  not a CSV.
+- **A short README** explaining how to run the evaluations.
+
+Check your predicted maps before sending:
 
 ```bash
 python score_submission.py --submission <dir> --data-root <data> --band both --validate-only
