@@ -111,7 +111,9 @@ def main(args):
     # checkpoint holds both halves, so --phase firstU scores its coarse output
     out_idx = 0 if phase == "firstU" else 1
 
-    in_ch = 3 if band == "both" else 2
+    # read from the checkpoint, so a model trained with --tx-height gets its extra channel
+    tx_height = bool(saved.get("tx_height", False))
+    in_ch = (3 if band == "both" else 2) + (1 if tx_height else 0)
     model = RadioWNet(inputs=in_ch, phase=phase).to(device)
     model.load_state_dict(ck["model"])
     model.eval()
@@ -130,8 +132,9 @@ def main(args):
         print("warning: --no-mask disables rmse_db_masked, which is the metric "
               "this challenge ranks on. The numbers below are diagnostic only.",
               flush=True)
+    extra = {"tx_height": True} if tx_height else {}  # older loaders lack the option
     base = ld.LunarRadioMapDataset(args.data_root, split=args.split, band=band,
-                                   return_name=True, return_mask=need_mask)
+                                   return_name=True, return_mask=need_mask, **extra)
     lo, hi = base.pl_min, base.pl_max
     scale = float(hi - lo)
     ds = ScoredSet(base, lo, hi, need_mask)

@@ -119,7 +119,8 @@ def resolve_init_from(args):
         return args.init_from
     trainval = "_trainval" if args.train_on_val else ""
     stem = (args.run_name.replace("secondU", "firstU") if "secondU" in args.run_name
-            else f"radiownet_{args.band}_{args.loss}{trainval}_firstU")
+            else f"radiownet_{args.band}_{args.loss}{'_txh' if args.tx_height else ''}"
+                 f"{trainval}_firstU")
     for suffix in ("_best.pt", "_last.pt"):
         cand = os.path.join(args.out, stem + suffix)
         if os.path.exists(cand):
@@ -132,6 +133,16 @@ def resolve_init_from(args):
 
 def make_loaders(ld, args):
     common = dict(root=args.data_root, band=args.band, return_mask=True)
+    if args.tx_height:
+        # only passed when asked, so older copies of the loader still work without it
+        common["tx_height"] = True
+        try:
+            ld.LunarRadioMapDataset(split="val", **common)
+        except TypeError:
+            raise SystemExit(
+                f"--tx-height needs a lunar_dataset.py with the tx_height option, but "
+                f"the one loaded ({ld.__file__}) is older. Copy lunar_dataset.py from "
+                f"the challenge repo into --data-root, replacing the old one.")
     train_ds = ld.LunarRadioMapDataset(split="train", augment=not args.no_augment,
                                        **common)
     dl = dict(batch_size=args.batch_size, num_workers=args.num_workers,
@@ -220,7 +231,7 @@ def main(args):
     # dB per unit of normalized target so RMSE is reported in real units
     lo, hi = ds.pl_min, ds.pl_max
     scale = float(hi - lo)
-    in_ch = 3 if args.band == "both" else 2
+    in_ch = (3 if args.band == "both" else 2) + (1 if args.tx_height else 0)
 
     out_idx = 0 if args.phase == "firstU" else 1
     model = RadioWNet(inputs=in_ch, phase=args.phase).to(device)
@@ -292,6 +303,9 @@ def main(args):
         if prev.get("band", args.band) != args.band:
             raise SystemExit(f"--init-from {path} was trained on band "
                              f"{prev.get('band')}, this run is band {args.band}")
+        if prev.get("tx_height", False) != args.tx_height:
+            raise SystemExit(f"--init-from {path} has tx_height={prev.get('tx_height', False)}, "
+                             f"this run has tx_height={args.tx_height}; the input channels differ")
         if prev.get("train_on_val", False) != args.train_on_val:
             print(f"warning: --init-from {path} was trained with train_on_val="
                   f"{prev.get('train_on_val', False)}, this run has train_on_val="
@@ -436,8 +450,12 @@ def build_parser():
     p.add_argument("--amp", action="store_true", default=True)
     p.add_argument("--no-amp", dest="amp", action="store_false")
     p.add_argument("--no-augment", action="store_true")
+    p.add_argument("--tx-height", action="store_true",
+                   help="add the TX height above terrain as an extra input channel "
+                        "(needs <split>_tx_heights.csv and the updated lunar_dataset.py). "
+                        "Optional, but highly recommended.")
     p.add_argument("--train-on-val", action="store_true",
-                   help="train on Train + Val, as the final submission requires. "
+                   help="train on Train + Val, as recommended for the final submission. "
                         "Skips validation and writes only <run>_last.pt; choose "
                         "--epochs from a normal run first.")
     p.add_argument("--out", default="runs")
@@ -465,7 +483,8 @@ if __name__ == "__main__":
     a = build_parser().parse_args()
     if a.run_name is None:
         trainval = "_trainval" if a.train_on_val else ""
-        a.run_name = f"radiownet_{a.band}_{a.loss}{trainval}_{a.phase}"
+        txh = "_txh" if a.tx_height else ""
+        a.run_name = f"radiownet_{a.band}_{a.loss}{txh}{trainval}_{a.phase}"
     # The second stage is useless on top of a random first U-Net, so it seeds
     # itself from the firstU run by default; "none" is the explicit opt-out.
     if a.init_from is None and a.phase == "secondU":

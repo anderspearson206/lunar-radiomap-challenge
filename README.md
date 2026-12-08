@@ -51,6 +51,20 @@ python evaluate.py --ckpt runs/<run>_best.pt --data-root <data> --split val
 
 `<data>` is wherever you unpacked the Kaggle download.
 
+**TX height (optional, but highly recommended).** The transmitter is not a fixed
+3 m above the terrain; its true height varies per sample and is given in
+`train_tx_heights.csv` / `val_tx_heights.csv` (Kaggle) and `test_tx_heights.csv`
+(test release). `--tx-height` adds it as an extra input channel
+(`LunarRadioMapDataset(..., tx_height=True)`); `evaluate.py` picks it up from the
+checkpoint. We highly recommend using it, so that the comparison between methods
+is fair, and the accurate heights should only help performance. It needs the
+`lunar_dataset.py` from this repository: `train.py` uses the copy in `<data>`
+first, so copy this one over the copy from the original Kaggle download.
+
+```bash
+python train.py --data-root <data> --band 415 --loss masked --phase firstU --tx-height
+```
+
 ---
 
 ## What's here
@@ -145,8 +159,8 @@ pl415_00047_00_3,88.19
 themselves. The test inputs are released on **December 16**, with ground truth
 withheld, and submissions are due on **December 20**.
 
-Train your final model on **Train + Val**, all of the currently released data,
-then use it to predict the test set. Validation scores should come from a model
+We recommend training your final model on **Train + Val**, all of the currently
+released data, then using it to predict the test set. Validation scores should come from a model
 trained on the training split alone, before this final retraining. With the
 baseline, fix the number of epochs from a normal run, then repeat both stages with
 `--train-on-val`:

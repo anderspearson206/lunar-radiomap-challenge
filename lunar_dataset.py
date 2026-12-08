@@ -19,6 +19,13 @@ model. ``return_mask=True`` adds the validity mask, which is what you want for a
 masked loss. ``augment=True`` applies random flips and 90-degree rotations
 consistently across every map in a sample; use it for training only.
 
+``tx_height=True`` appends one more input channel, after the band flag if
+there is one: the transmitter's true height above the terrain below it,
+filled across the whole map. It comes from ``<split>_tx_heights.csv`` and is
+scaled by ``TX_AGL_RANGE_M`` (left in metres with ``normalize=False``). The
+transmitter is not a fixed 3 m above the ground; its height varies per sample
+(about 1.2 to 3.7 m). Using it is optional, but highly recommended.
+
 Storage
 -------
 The released data is stored as **consolidated arrays**, one per split per field,
@@ -61,6 +68,9 @@ from torch.utils.data import Dataset
 BANDS = ("415", "58")
 SPLITS = ("train", "val", "test")
 GRID = (256, 256)
+# Fixed scale for the TX-height channel: (agl - lo) / (hi - lo). The released
+# heights span about 1.2 to 3.7 m in every split.
+TX_AGL_RANGE_M = (0.0, 5.0)
 
 
 def _first_existing(*paths):
@@ -91,13 +101,19 @@ class LunarRadioMapDataset(Dataset):
     return_mask : bool
         Append the validity mask: 1 where the ray tracer produced a value, 0
         where it was gap-filled. Unavailable for the test split.
+    tx_height : bool
+        Append a constant input channel holding the TX height above the
+        terrain (``tx_agl_m``), read from ``<split>_tx_heights.csv``. Optional,
+        but highly recommended. Off by default, so existing models keep their
+        channel count.
 
     Items are ``(input, target[, mask][, name])``, mask before name, and
     ``target`` is absent for the test split.
     """
 
     def __init__(self, root, split="train", band="415", normalize=True,
-                 augment=False, return_name=False, return_mask=False):
+                 augment=False, return_name=False, return_mask=False,
+                 tx_height=False):
         if split not in SPLITS:
             raise ValueError(f"split must be one of {SPLITS}, got {split!r}")
         if band not in BANDS + ("both",):
@@ -110,6 +126,7 @@ class LunarRadioMapDataset(Dataset):
         self.augment = augment
         self.return_name = return_name
         self.return_mask = return_mask
+        self.tx_height = tx_height
 
         meta_path = _first_existing(os.path.join(root, "metadata.json"))
         if meta_path is None:
@@ -142,6 +159,8 @@ class LunarRadioMapDataset(Dataset):
                 "the organizers apply them at scoring time. Use return_mask=False "
                 "for the test split.")
 
+        self.tx_agl_m = self._load_tx_heights() if tx_height else None
+
         self.bands = bands
         self.samples = [(i, b) for b in bands for i in range(len(rows))]
 
@@ -166,6 +185,23 @@ class LunarRadioMapDataset(Dataset):
             f"no index for split {split!r} under {root}. Looked for "
             f"{split}_index.csv and {split}/index.csv. Unpack the archive at "
             f"this root, or point root at the unpacked directory.")
+
+    def _load_tx_heights(self):
+        """Per-row TX height above terrain (m), from ``<split>_tx_heights.csv``."""
+        path = _first_existing(os.path.join(self.root, f"{self.split}_tx_heights.csv"),
+                               os.path.join(self._dir, "tx_heights.csv"))
+        if path is None:
+            raise FileNotFoundError(
+                f"tx_height=True needs {self.split}_tx_heights.csv in {self.root}. "
+                f"Download it from the Kaggle competition page (train/val) or the "
+                f"test release, and put it next to {self.split}_index.csv.")
+        with open(path, newline="") as f:
+            hts = list(csv.DictReader(f))
+        if [r["sample_id"] for r in hts] != [r["sample_id"] for r in self.rows]:
+            raise RuntimeError(
+                f"{path} does not match the split index row for row. It should "
+                f"have the same sample_ids in the same order.")
+        return np.array([float(r["tx_agl_m"]) for r in hts], np.float32)
 
     def _array_path(self, field):
         """Path to a consolidated array, or None if this layout has none."""
@@ -256,6 +292,12 @@ class LunarRadioMapDataset(Dataset):
         channels = [hm, self._tx(i)]
         if self.band == "both":
             channels.append(np.full(GRID, 0.0 if band == "415" else 1.0, np.float32))
+        if self.tx_height:
+            h = float(self.tx_agl_m[i])
+            if self.normalize:
+                lo, hi = TX_AGL_RANGE_M
+                h = (h - lo) / (hi - lo)
+            channels.append(np.full(GRID, h, np.float32))
 
         target = None
         if self.has_targets:
@@ -307,10 +349,12 @@ if __name__ == "__main__":
     p.add_argument("--root", required=True)
     p.add_argument("--split", default="train", choices=SPLITS)
     p.add_argument("--band", default="415", choices=["415", "58", "both"])
+    p.add_argument("--tx-height", action="store_true", help="add the TX-height channel")
     a = p.parse_args()
 
     ds = LunarRadioMapDataset(a.root, split=a.split, band=a.band,
-                              return_mask=(a.split != "test"), return_name=True)
+                              return_mask=(a.split != "test"), return_name=True,
+                              tx_height=a.tx_height)
     print(f"layout   : {ds.layout}")
     print(f"items    : {len(ds):,}  (rows {len(ds.rows):,} x bands {len(ds.bands)})")
     print(f"targets  : {ds.has_targets}")

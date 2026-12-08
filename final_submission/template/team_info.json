@@ -1,0 +1,24 @@
+{
+  "team_name": "",
+  "kaggle_team_name": "",
+  "contact": {
+    "name": "",
+    "email": ""
+  },
+  "members": [
+    {
+      "name": "",
+      "email": "",
+      "affiliation": "",
+      "role": "student | faculty | industry | other"
+    }
+  ],
+  "method_name": "",
+  "models": "single model for both bands | two models (one per band)",
+  "uses_tx_heights": false,
+  "final_model_trained_on": "train+val | train",
+  "training_hardware": "",
+  "training_time_hours": null,
+  "inference_hardware": "",
+  "willing_to_submit_2page_paper_if_top5": true
+}

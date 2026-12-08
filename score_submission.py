@@ -13,7 +13,7 @@ One ``.npy`` per test sample per band, flat in one directory:
     pl58_00000_00.npy
     ...
 
-The stem after the band prefix is the ``sample_id`` from ``test/index.csv``.
+The stem after the band prefix is the ``sample_id`` from ``test_index.csv``.
 Predictions are **full maps in dB**, the validity mask is applied here, at
 scoring time, so entrants never receive the test masks. Values are not clipped
 to the physical range: a prediction outside it is scored as the error it is.
@@ -244,7 +244,7 @@ def main():
     p.add_argument("--gt-root", default="LunarRM_test_groundtruth",
                    help="withheld ground-truth tree (organizers only)")
     p.add_argument("--data-root", default="LunarRM",
-                   help="public dataset root, for test/index.csv and metadata.json")
+                   help="public dataset root, for test_index.csv and metadata.json")
     p.add_argument("--meta", default=None,
                    help="metadata.json; defaults to <data-root>/metadata.json")
     p.add_argument("--band", default="both", choices=["415", "58", "both"])
@@ -259,7 +259,11 @@ def main():
         args.meta = os.path.join(args.data_root, "metadata.json")
 
     if args.validate_only:
-        idx = os.path.join(args.data_root, "test", "index.csv")
+        # the test release is flat (test_index.csv) like the Kaggle files; older
+        # local builds used test/index.csv, so accept either
+        idx = os.path.join(args.data_root, "test_index.csv")
+        if not os.path.exists(idx):
+            idx = os.path.join(args.data_root, "test", "index.csv")
         ids = [r["sample_id"] for r in read_index(idx)]
         bands = BANDS if args.band == "both" else (args.band,)
         expect = expected_names(ids, bands)
